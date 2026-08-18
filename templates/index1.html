@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flask + Three.js Memory Game</title>
+
+    <!-- Bootstrap CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-dark text-light">
+
+    <nav class="navbar navbar-dark bg-primary mb-4">
+        <div class="container">
+            <span class="navbar-brand mb-0 h1">🧠 3D Memory Game</span>
+        </div>
+    </nav>
+
+    <div class="container">
+        <div class="row">
+            <div class="col-12 col-lg-9 mx-auto">
+                <div class="card bg-secondary text-light shadow mb-4">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <span>Match the pairs</span>
+                        <button id="restartBtn" class="btn btn-light btn-sm">Restart</button>
+                    </div>
+                    <div class="card-body p-0 d-flex justify-content-center">
+                        <div id="scene-container"></div>
+                    </div>
+                    <div class="card-footer">
+                        <div class="row text-center">
+                            <div class="col-6">
+                                <span class="badge bg-info fs-6">Moves: <span id="movesCount">0</span></span>
+                            </div>
+                            <div class="col-6">
+                                <span class="badge bg-success fs-6">Matches: <span id="matchesCount">0</span> / 8</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Win Modal -->
+    <div class="modal fade" id="winModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content bg-secondary text-light">
+                <div class="modal-header">
+                    <h5 class="modal-title">🎉 You Won!</h5>
+                </div>
+                <div class="modal-body">
+                    You completed the game in <span id="finalMoves"></span> moves.
+                </div>
+                <div class="modal-footer">
+                    <button type="button" id="playAgainBtn" class="btn btn-primary">Play Again</button>
+                    <button type="button" class="btn btn-outline-light" data-bs-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS bundle -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // ---------- Config ----------
+        const ROWS = 4, COLS = 4;
+        const CARD_W = 1, CARD_H = 1.3, CARD_D = 0.12;
+        const GAP = 0.25;
+        const SYMBOLS = ['🍎','🍌','🍇','🍉','🍓','🍒','🍍','🥝'];
+        const CONTAINER_W = 640, CONTAINER_H = 500;
+
+        // ---------- State ----------
+        let scene, camera, renderer, raycaster, mouse;
+        let cards = [];
+        let flipped = [];
+        let matchesFound = 0;
+        let moves = 0;
+        let locked = false;
+        let winModal;
+
+        const container = document.getElementById('scene-container');
+
+        function init() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(45, CONTAINER_W / CONTAINER_H, 0.1, 100);
+            camera.position.set(0, 0, 8.5);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(CONTAINER_W, CONTAINER_H);
+            container.innerHTML = '';
+            container.appendChild(renderer.domElement);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(3, 5, 6);
+            scene.add(dirLight);
+
+            raycaster = new THREE.Raycaster();
+            mouse = new THREE.Vector2();
+
+            renderer.domElement.addEventListener('click', onClick);
+
+            winModal = new bootstrap.Modal(document.getElementById('winModal'));
+
+            buildBoard();
+            animate();
+        }
+
+        function makeTexture(text, bgColor) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256;
+            canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(0, 0, 256, 256);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 8;
+            ctx.strokeRect(8, 8, 240, 240);
+            ctx.font = '130px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, 128, 138);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function buildBoard() {
+            // clear previous
+            cards.forEach(c => scene.remove(c.mesh));
+            cards = [];
+            flipped = [];
+            matchesFound = 0;
+            moves = 0;
+            locked = false;
+            updateStats();
+
+            // build shuffled deck
+            let deck = [...SYMBOLS, ...SYMBOLS];
+            deck = deck.sort(() => Math.random() - 0.5);
+
+            const backTexture = makeTexture('?', '#0d6efd');
+
+            const totalW = COLS * (CARD_W + GAP) - GAP;
+            const totalH = ROWS * (CARD_H + GAP) - GAP;
+            const startX = -totalW / 2 + CARD_W / 2;
+            const startY = totalH / 2 - CARD_H / 2;
+
+            let index = 0;
+            for (let r = 0; r < ROWS; r++) {
+                for (let c = 0; c < COLS; c++) {
+                    const symbol = deck[index];
+                    const frontTexture = makeTexture(symbol, '#198754');
+
+                    const materials = [
+                        new THREE.MeshStandardMaterial({ color: 0x333333 }), // right
+                        new THREE.MeshStandardMaterial({ color: 0x333333 }), // left
+                        new THREE.MeshStandardMaterial({ color: 0x333333 }), // top
+                        new THREE.MeshStandardMaterial({ color: 0x333333 }), // bottom
+                        new THREE.MeshStandardMaterial({ map: backTexture }),  // front (hidden face, shown initially)
+                        new THREE.MeshStandardMaterial({ map: frontTexture })  // back (symbol face, shown when flipped)
+                    ];
+
+                    const geometry = new THREE.BoxGeometry(CARD_W, CARD_H, CARD_D);
+                    const mesh = new THREE.Mesh(geometry, materials);
+
+                    mesh.position.set(
+                        startX + c * (CARD_W + GAP),
+                        startY - r * (CARD_H + GAP),
+                        0
+                    );
+
+                    scene.add(mesh);
+
+                    cards.push({
+                        mesh,
+                        symbol,
+                        isFlipped: false,
+                        isMatched: false,
+                        targetRotY: 0
+                    });
+                    index++;
+                }
+            }
+        }
+
+        function onClick(event) {
+            if (locked) return;
+
+            const rect = renderer.domElement.getBoundingClientRect();
+            mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+            mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(cards.map(c => c.mesh));
+
+            if (intersects.length === 0) return;
+
+            const mesh = intersects[0].object;
+            const card = cards.find(c => c.mesh === mesh);
+
+            if (!card || card.isFlipped || card.isMatched) return;
+
+            flipCard(card);
+        }
+
+        function flipCard(card) {
+            card.isFlipped = true;
+            card.targetRotY = Math.PI;
+            flipped.push(card);
+
+            if (flipped.length === 2) {
+                moves++;
+                updateStats();
+                locked = true;
+                setTimeout(checkMatch, 500);
+            }
+        }
+
+        function checkMatch() {
+            const [a, b] = flipped;
+            if (a.symbol === b.symbol) {
+                a.isMatched = true;
+                b.isMatched = true;
+                matchesFound++;
+                updateStats();
+
+                if (matchesFound === SYMBOLS.length) {
+                    setTimeout(() => {
+                        document.getElementById('finalMoves').textContent = moves;
+                        winModal.show();
+                    }, 400);
+                }
+            } else {
+                a.isFlipped = false;
+                b.isFlipped = false;
+                a.targetRotY = 0;
+                b.targetRotY = 0;
+            }
+            flipped = [];
+            locked = false;
+        }
+
+        function updateStats() {
+            document.getElementById('movesCount').textContent = moves;
+            document.getElementById('matchesCount').textContent = matchesFound;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            cards.forEach(card => {
+                card.mesh.rotation.y += (card.targetRotY - card.mesh.rotation.y) * 0.15;
+            });
+            renderer.render(scene, camera);
+        }
+
+        document.getElementById('restartBtn').addEventListener('click', buildBoard);
+        document.getElementById('playAgainBtn').addEventListener('click', () => {
+            winModal.hide();
+            buildBoard();
+        });
+
+        init();
+    </script>
+</body>
+</html>
